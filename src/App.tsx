@@ -411,7 +411,14 @@ export default function App() {
     const user = currentUserRef.current;
     if (!deviceId || !user) return null;
     if (locationSourceRef.current === 'default') return null;
-    if (locationSourceRef.current === 'gps' && (!locationFixTimestampRef.current || Date.now() - locationFixTimestampRef.current > 90_000)) return null;
+    if (locationSourceRef.current === 'gps' && (
+      !locationFixTimestampRef.current ||
+      Date.now() < locationFixTimestampRef.current ||
+      Date.now() - locationFixTimestampRef.current > 60_000 ||
+      !Number.isFinite(gpsAccuracyRef.current) ||
+      (gpsAccuracyRef.current as number) > 50 ||
+      locationStatusRef.current === 'degraded'
+    )) return null;
     return {
       deviceId,
       username: user.username || 'Live Commuter',
@@ -490,7 +497,14 @@ export default function App() {
 
   const fetchNearbyWithin3Km = useCallback(async () => {
     if (!deviceId || nearbyFetchInFlightRef.current) return;
-    if (locationSourceRef.current === 'default' || (locationSourceRef.current === 'gps' && (!locationFixTimestampRef.current || Date.now() - locationFixTimestampRef.current > 90_000))) {
+    if (locationSourceRef.current === 'default' || (locationSourceRef.current === 'gps' && (
+      !locationFixTimestampRef.current ||
+      Date.now() < locationFixTimestampRef.current ||
+      Date.now() - locationFixTimestampRef.current > 60_000 ||
+      !Number.isFinite(gpsAccuracyRef.current) ||
+      (gpsAccuracyRef.current as number) > 50 ||
+      locationStatusRef.current === 'degraded'
+    ))) {
       serverCommutersRef.current = [];
       realtimeCommutersRef.current = [];
       mergeAndSetNearbyCommuters();
@@ -1090,6 +1104,7 @@ export default function App() {
     let disposed = false;
     if (!locationManagerRef.current) locationManagerRef.current = new BrowserLocationManager();
     const unsubscribeLocation = locationManagerRef.current.subscribe((state) => {
+      locationStatusRef.current = state.status;
       setLocationStatus(state.status);
       setLocationError(state.status === 'permission_denied' ? 'blocked' : state.status === 'unavailable' ? 'unavailable' : null);
       if ((state.status === 'permission_denied' || state.status === 'unavailable') && locationSourceRef.current !== 'manual') {
@@ -1098,6 +1113,10 @@ export default function App() {
         setLocationSource('default');
         setGpsAccuracyMeters(null);
         setLocationFixTimestamp(null);
+        fallbackToIpLocation();
+      } else if (state.status === 'degraded' && !state.fix && locationSourceRef.current !== 'manual' && locationSourceRef.current !== 'ip') {
+        setLocatingUser(false);
+        setCalibratingGps(false);
         fallbackToIpLocation();
       } else if (state.fix) {
         setLivePickupCoords({ lat: state.fix.lat, lng: state.fix.lng });
