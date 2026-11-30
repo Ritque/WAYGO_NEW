@@ -627,6 +627,73 @@ app.get('/api/carpool/linkup/session/:requestId', async (req: AuthenticatedReque
   }
   return res.json({ success: true, session: { ...session, status } });
 });
+// Return current GPS for the two devices in an accepted Link Up session only.
+app.get('/api/carpool/linkup/session/:requestId/live-locations', async (req: AuthenticatedRequest, res: Response) => {
+  const deviceId = req.query.deviceId as string;
+  if (!isValidDeviceId(deviceId)) return res.status(400).json({ success: false, message: 'Valid deviceId is required.' });
+
+  const now = new Date().toISOString();
+  const { data: sessionRow, error: sessionError } = await supabaseAdmin!.from('carpool_linkup_sessions')
+    .select('request_id,from_user_id,to_user_id,from_device_id,to_device_id,status,session,expires_at')
+    .eq('request_id', req.params.requestId)
+    .or(`from_user_id.eq.${req.authUserId},to_user_id.eq.${req.authUserId}`)
+    .maybeSingle();
+  if (sessionError) return res.status(500).json({ success: false, message: 'Could not verify Link Up session.' });
+  if (!sessionRow) return res.status(404).json({ success: false, message: 'Session not found.' });
+
+  const isFrom = sessionRow.from_user_id === req.authUserId && sessionRow.from_device_id === deviceId;
+  const isTo = sessionRow.to_user_id === req.authUserId && sessionRow.to_device_id === deviceId;
+  if (!isFrom && !isTo) return res.status(403).json({ success: false, message: 'Device does not belong to this session.' });
+  if (sessionRow.status !== 'accepted' || sessionRow.expires_at <= now) {
+    return res.status(409).json({ success: false, code: 'SESSION_INACTIVE', message: 'This Link Up session is no longer active.' });
+  }
+
+  const session = sessionRow.session as LiveLinkUpSession;
+  const participants = [
+    { deviceId: sessionRow.from_device_id, userId: sessionRow.from_user_id, initial: session.fromUser },
+    { deviceId: sessionRow.to_device_id, userId: sessionRow.to_user_id, initial: session.toUser }
+  ];
+  const { data: presenceRows, error: presenceError } = await supabaseAdmin!.from('carpool_presence')
+    .select('device_id,user_id,payload,expires_at')
+    .in('device_id', participants.map((participant) => participant.deviceId))
+    .gt('expires_at', now);
+  if (presenceError) return res.status(500).json({ success: false, message: 'Could not read current participant locations.' });
+
+  const locations = participants.map((participant) => {
+    const row = (presenceRows || []).find((candidate) => candidate.device_id === participant.deviceId && candidate.user_id === participant.userId);
+    const payload = row?.payload as LiveCommuterPresence | undefined;
+    const coords = payload?.pickupCoords;
+    const timestamp = Number(payload?.locationFixTimestamp);
+    const accuracy = Number(payload?.coordsAccuracyMeters);
+    const validCoords = !!coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng) &&
+      Math.abs(coords.lat) <= 90 && Math.abs(coords.lng) <= 180;
+    const age = Date.now() - timestamp;
+    let unavailableReason: string | undefined;
+    if (!row) unavailableReason = 'presence_missing';
+    else if (payload?.locationSource !== 'gps') unavailableReason = 'gps_required';
+    else if (payload?.locationStatus !== 'active') unavailableReason = 'gps_inactive';
+    else if (!validCoords) unavailableReason = 'coordinates_invalid';
+    else if (!Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 50) unavailableReason = 'accuracy_rejected';
+    else if (!Number.isFinite(timestamp) || age < 0) unavailableReason = 'timestamp_invalid';
+    else if (age > 60_000) unavailableReason = 'fix_stale';
+    const valid = unavailableReason === undefined;
+    return {
+      deviceId: participant.deviceId,
+      username: payload?.username || participant.initial?.username || 'Commuter',
+      location: valid ? { lat: coords!.lat, lng: coords!.lng, accuracyMeters: accuracy, timestamp } : null,
+      state: valid ? 'live' : unavailableReason === 'presence_missing' ? 'disconnected' : unavailableReason === 'fix_stale' ? 'stale' : 'unavailable',
+      unavailableReason
+    };
+  });
+
+  return res.json({
+    success: true,
+    sessionId: sessionRow.request_id,
+    destination: { name: 'MIT World Peace University (MIT-WPU), Kothrud, Pune', lat: 18.5178, lng: 73.8151 },
+    participants: locations
+  });
+});
+
 // Endpoint: Cancel an Accepted / Confirmed Link Up Session
 app.post('/api/carpool/linkup/cancel', async (req: AuthenticatedRequest, res: Response) => {
   try {

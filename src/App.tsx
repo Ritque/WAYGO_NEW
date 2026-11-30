@@ -19,6 +19,7 @@ import { ProfilePanel } from './components/ProfilePanel';
 import { AmbientBackground } from './components/AmbientBackground';
 import { CarpoolScannerModal } from './components/CarpoolScannerModal';
 import { InWebsiteCallOverlay } from './components/InWebsiteCallOverlay';
+import { LiveRouteMatch } from './components/LiveRouteMatch';
 import { DailyQuote } from './components/DailyQuote';
 import { isSupabaseConfigured, supabase } from './supabaseClient';
 import { getUserData, setUserData, deleteUserData } from './userData';
@@ -70,6 +71,7 @@ export default function App() {
   const [poolingModalOpen, setPoolingModalOpen] = useState(false);
   const [rideModalOpen, setRideModalOpen] = useState(false);
   const [carpoolScannerOpen, setCarpoolScannerOpen] = useState(false);
+  const [liveRouteMatchOpen, setLiveRouteMatchOpen] = useState(false);
   const [selectedPoolingType, setSelectedPoolingType] = useState<PoolingMode | null>(null);
   const [currentRideModalOpen, setCurrentRideModalOpen] = useState(false);
   const [currentRide, setCurrentRide] = useState<RideBooking | null>(null);
@@ -169,6 +171,10 @@ export default function App() {
     acceptedLinkUpRef.current = acceptedLinkUpSession;
     setConfirmHomeCancel(false);
   }, [acceptedLinkUpSession]);
+
+  useEffect(() => {
+    if (!acceptedLinkUpSession || currentPage !== 'home' || !currentUser) setLiveRouteMatchOpen(false);
+  }, [acceptedLinkUpSession, currentPage, currentUser]);
 
   useEffect(() => {
     currentUserRef.current = currentUser;
@@ -1247,7 +1253,12 @@ export default function App() {
     let tickCount = 0;
     const heartbeatTimer = setInterval(() => {
       tickCount++;
-      if (tickCount % 3 === 0) broadcastMyPresence(tickCount % 6 === 0);
+      if (acceptedLinkUpRef.current) {
+        // Keep existing server presence fresh for the active journey without starting another GPS watcher.
+        broadcastMyPresence(tickCount % 2 === 0);
+      } else if (tickCount % 3 === 0) {
+        broadcastMyPresence(tickCount % 6 === 0);
+      }
       if (carpoolScannerOpenRef.current && tickCount % 3 === 0) {
         broadcastScannerPing();
       }
@@ -2320,6 +2331,13 @@ export default function App() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLiveRouteMatchOpen(true)}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-slate-950 font-extrabold text-xs shadow-md transition cursor-pointer"
+                    >
+                      Live Route Match
+                    </button>
                     {partnerDeviceId && !isPartnerTestBot && (
                       <button
                         type="button"
@@ -2553,6 +2571,16 @@ export default function App() {
         isCallActive={Boolean(activeCall && activeCall.status !== 'idle' && activeCall.status !== 'ended' && activeCall.status !== 'error')}
         onClose={() => setCarpoolScannerOpen(false)}
       />
+
+      {liveRouteMatchOpen && acceptedLinkUpSession && currentPage === 'home' && currentUser && (
+        <LiveRouteMatch
+          session={acceptedLinkUpSession}
+          deviceId={deviceId}
+          currentUser={currentUser}
+          locationStatus={locationStatus}
+          onClose={() => setLiveRouteMatchOpen(false)}
+        />
+      )}
 
       {/* 9. Hidden Remote Audio Element & In-Website WebRTC Voice Call Overlay */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
